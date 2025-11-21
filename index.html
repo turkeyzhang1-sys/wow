@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>VIN Defect Code Search</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f0f2f5; min-height: 100vh; padding: 20px; }
+    .container { max-width: 1400px; margin: 0 auto; }
+    h1 { color: #1a1a2e; margin-bottom: 8px; font-size: 1.8rem; }
+    .subtitle { color: #666; margin-bottom: 24px; }
+    .status-bar { background: #fff; border-radius: 8px; padding: 16px 20px; margin-bottom: 20px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); display: flex; align-items: center; gap: 12px; }
+    .status-indicator { width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0; }
+    .status-indicator.ready { background: #28a745; }
+    .status-indicator.error { background: #dc3545; }
+    .status-indicator.loading { background: #ffc107; animation: pulse 1s infinite; }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
+    .status-text { flex: 1; color: #333; }
+    .progress-bar { width: 200px; height: 6px; background: #e9ecef; border-radius: 3px; overflow: hidden; }
+    .progress-fill { height: 100%; background: linear-gradient(90deg, #4f46e5, #7c3aed); width: 0%; transition: width 0.3s; }
+    .main-grid { display: grid; grid-template-columns: 1fr 2fr; gap: 20px; }
+    @media (max-width: 1024px) { .main-grid { grid-template-columns: 1fr; } }
+    .card { background: #fff; border-radius: 12px; padding: 24px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+    .card h2 { font-size: 1.1rem; color: #1a1a2e; margin-bottom: 16px; display: flex; align-items: center; gap: 8px; }
+    .card h2 span { font-size: 0.8rem; color: #888; font-weight: normal; }
+    textarea { width: 100%; height: 300px; border: 2px solid #e2e8f0; border-radius: 8px; padding: 12px; font-family: 'Consolas', monospace; font-size: 13px; resize: vertical; transition: border-color 0.2s; }
+    textarea:focus { outline: none; border-color: #4f46e5; }
+    textarea:disabled { background: #f8f9fa; cursor: not-allowed; }
+    .btn-row { display: flex; gap: 10px; margin-top: 16px; }
+    button { padding: 12px 24px; border-radius: 8px; font-weight: 600; cursor: pointer; transition: all 0.2s; border: none; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-primary { background: linear-gradient(135deg, #4f46e5, #7c3aed); color: #fff; }
+    .btn-primary:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 4px 12px rgba(79,70,229,0.4); }
+    .btn-secondary { background: #e2e8f0; color: #475569; }
+    .btn-secondary:hover:not(:disabled) { background: #cbd5e1; }
+    .btn-export { background: #059669; color: #fff; }
+    .btn-export:hover:not(:disabled) { background: #047857; }
+    .results-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 12px; }
+    .results-count { color: #666; font-size: 0.9rem; }
+    .table-wrapper { max-height: 500px; overflow: auto; border: 1px solid #e2e8f0; border-radius: 8px; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.875rem; }
+    thead { position: sticky; top: 0; background: #f8fafc; z-index: 1; }
+    th { padding: 12px 16px; text-align: left; font-weight: 600; color: #475569; border-bottom: 2px solid #e2e8f0; white-space: nowrap; }
+    td { padding: 10px 16px; border-bottom: 1px solid #f1f5f9; color: #334155; }
+    tr:hover td { background: #f8fafc; }
+    .no-results { text-align: center; padding: 60px 20px; color: #94a3b8; }
+    .no-results svg { width: 48px; height: 48px; margin-bottom: 12px; opacity: 0.5; }
+    .vin-cell { font-family: 'Consolas', monospace; font-weight: 500; }
+    .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 16px; padding-top: 16px; border-top: 1px solid #e2e8f0; }
+    .stat { text-align: center; }
+    .stat-value { font-size: 1.5rem; font-weight: 700; color: #4f46e5; }
+    .stat-label { font-size: 0.75rem; color: #888; text-transform: uppercase; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>🔍 VIN Defect Code Search</h1>
+    <p class="subtitle">Search vehicle defect codes by VIN</p>
+
+    <div class="status-bar">
+      <div class="status-indicator loading" id="statusIndicator"></div>
+      <span class="status-text" id="statusText">Loading database...</span>
+      <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+    </div>
+
+    <div class="main-grid">
+      <div class="card">
+        <h2>Input VINs <span>(max 10,000)</span></h2>
+        <textarea id="vinInput" placeholder="Paste VINs here, one per line..." disabled></textarea>
+        <div class="btn-row">
+          <button class="btn-primary" id="searchBtn" disabled>Search Defects</button>
+          <button class="btn-secondary" id="clearBtn">Clear</button>
+        </div>
+        <div class="stats">
+          <div class="stat"><div class="stat-value" id="statTotal">-</div><div class="stat-label">Records Loaded</div></div>
+          <div class="stat"><div class="stat-value" id="statVins">-</div><div class="stat-label">Unique VINs</div></div>
+          <div class="stat"><div class="stat-value" id="statInput">0</div><div class="stat-label">VINs Entered</div></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="results-header">
+          <h2>Results</h2>
+          <div style="display:flex;align-items:center;gap:12px;">
+            <span class="results-count" id="resultsCount">No results yet</span>
+            <button class="btn-export" id="exportBtn" disabled>Export to CSV</button>
+          </div>
+        </div>
+        <div class="table-wrapper" id="tableWrapper">
+          <div class="no-results">
+            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+            <p>Enter VINs and click "Search Defects" to view results</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const DATABASE_URL = 'database.csv';
+
+    const workerCode = `
+      importScripts('https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js');
+      let vinIndex = new Map();
+
+      self.onmessage = function(e) {
+        const { type, payload } = e.data;
+        if (type === 'load') {
+          loadDatabase(payload.url);
+        } else if (type === 'search') {
+          searchVins(payload.vins);
+        }
+      };
+
+      function loadDatabase(url) {
+        self.postMessage({ type: 'status', msg: 'Fetching database...' });
+        fetch(url)
+          .then(res => {
+            if (!res.ok) throw new Error('Failed to load database.csv (HTTP ' + res.status + ')');
+            return res.text();
+          })
+          .then(text => {
+            self.postMessage({ type: 'status', msg: 'Parsing ' + (text.length / 1024 / 1024).toFixed(1) + ' MB...' });
+            Papa.parse(text, {
+              header: true,
+              skipEmptyLines: true,
+              complete: function(results) {
+                self.postMessage({ type: 'status', msg: 'Building search index...' });
+                const data = results.data;
+                const total = data.length;
+                vinIndex.clear();
+
+                for (let i = 0; i < total; i++) {
+                  const row = data[i];
+                  const vin = (row.vin17 || '').trim().toUpperCase();
+                  if (!vin) continue;
+                  if (!vinIndex.has(vin)) vinIndex.set(vin, []);
+                  vinIndex.get(vin).push({
+                    vin17: vin,
+                    sdc: (row.sdc || '').trim(),
+                    local_cmpg_no: (row.local_cmpg_no || '').trim(),
+                    subject_en: (row.subject_en || '').trim()
+                  });
+                  if (i % 50000 === 0) {
+                    self.postMessage({ type: 'progress', pct: Math.round((i / total) * 100) });
+                  }
+                }
+                self.postMessage({ type: 'ready', total: total, unique: vinIndex.size });
+              },
+              error: function(err) {
+                self.postMessage({ type: 'error', msg: 'CSV parse error: ' + err.message });
+              }
+            });
+          })
+          .catch(err => {
+            self.postMessage({ type: 'error', msg: err.message });
+          });
+      }
+
+      function searchVins(vins) {
+        const results = [];
+        const searched = new Set();
+        for (const vin of vins) {
+          const v = vin.trim().toUpperCase();
+          if (!v || searched.has(v)) continue;
+          searched.add(v);
+          const records = vinIndex.get(v);
+          if (records) results.push(...records);
+        }
+        self.postMessage({ type: 'results', data: results, count: searched.size });
+      }
+    `;
+
+    const blob = new Blob([workerCode], { type: 'application/javascript' });
+    const worker = new Worker(URL.createObjectURL(blob));
+
+    const els = {
+      status: document.getElementById('statusIndicator'),
+      statusText: document.getElementById('statusText'),
+      progress: document.getElementById('progressFill'),
+      input: document.getElementById('vinInput'),
+      searchBtn: document.getElementById('searchBtn'),
+      clearBtn: document.getElementById('clearBtn'),
+      exportBtn: document.getElementById('exportBtn'),
+      table: document.getElementById('tableWrapper'),
+      resultsCount: document.getElementById('resultsCount'),
+      statTotal: document.getElementById('statTotal'),
+      statVins: document.getElementById('statVins'),
+      statInput: document.getElementById('statInput')
+    };
+
+    let results = [];
+
+    worker.onmessage = function(e) {
+      const d = e.data;
+      if (d.type === 'status') {
+        els.statusText.textContent = d.msg;
+      } else if (d.type === 'progress') {
+        els.progress.style.width = d.pct + '%';
+      } else if (d.type === 'ready') {
+        els.status.className = 'status-indicator ready';
+        els.statusText.textContent = 'Ready — ' + d.total.toLocaleString() + ' records indexed';
+        els.progress.style.width = '100%';
+        els.input.disabled = false;
+        els.searchBtn.disabled = false;
+        els.statTotal.textContent = d.total.toLocaleString();
+        els.statVins.textContent = d.unique.toLocaleString();
+      } else if (d.type === 'error') {
+        els.status.className = 'status-indicator error';
+        els.statusText.textContent = 'Error: ' + d.msg;
+      } else if (d.type === 'results') {
+        results = d.data;
+        renderResults(d.data, d.count);
+        els.searchBtn.disabled = false;
+        els.searchBtn.textContent = 'Search Defects';
+      }
+    };
+
+    // Auto-load database on page load
+    worker.postMessage({ type: 'load', payload: { url: DATABASE_URL } });
+
+    els.input.addEventListener('input', function() {
+      const lines = this.value.split('\n').filter(l => l.trim()).slice(0, 10000);
+      els.statInput.textContent = lines.length.toLocaleString();
+    });
+
+    els.searchBtn.addEventListener('click', function() {
+      const vins = els.input.value.split('\n').filter(l => l.trim()).slice(0, 10000);
+      if (!vins.length) return;
+      els.searchBtn.disabled = true;
+      els.searchBtn.textContent = 'Searching...';
+      worker.postMessage({ type: 'search', payload: { vins } });
+    });
+
+    els.clearBtn.addEventListener('click', function() {
+      els.input.value = '';
+      els.statInput.textContent = '0';
+      results = [];
+      els.table.innerHTML = '<div class="no-results"><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg><p>Enter VINs and click "Search Defects" to view results</p></div>';
+      els.resultsCount.textContent = 'No results yet';
+      els.exportBtn.disabled = true;
+    });
+
+    els.exportBtn.addEventListener('click', function() {
+      if (!results.length) return;
+      const hdrs = ['vin17', 'sdc', 'local_cmpg_no', 'subject_en'];
+      const rows = [hdrs.join(',')];
+      for (const r of results) {
+        rows.push(hdrs.map(h => '"' + (r[h] || '').replace(/"/g, '""') + '"').join(','));
+      }
+      const b = new Blob([rows.join('\n')], { type: 'text/csv' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(b);
+      a.download = 'defect_results_' + new Date().toISOString().slice(0, 10) + '.csv';
+      a.click();
+    });
+
+    function renderResults(data, count) {
+      if (!data.length) {
+        els.table.innerHTML = '<div class="no-results"><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.172 16.172a4 4 0 015.656 0M9 10h.01M15 10h.01M12 20a8 8 0 100-16 8 8 0 000 16z"/></svg><p>No defects found for ' + count.toLocaleString() + ' VIN(s)</p></div>';
+        els.resultsCount.textContent = '0 defects (' + count.toLocaleString() + ' VINs searched)';
+        els.exportBtn.disabled = true;
+        return;
+      }
+      els.resultsCount.textContent = data.length.toLocaleString() + ' defect(s) (' + count.toLocaleString() + ' VINs searched)';
+      els.exportBtn.disabled = false;
+
+      let html = '<table><thead><tr><th>VIN</th><th>SDC</th><th>Campaign No</th><th>Subject</th></tr></thead><tbody>';
+      for (const r of data) {
+        html += '<tr><td class="vin-cell">' + esc(r.vin17) + '</td><td>' + esc(r.sdc) + '</td><td>' + esc(r.local_cmpg_no) + '</td><td>' + esc(r.subject_en) + '</td></tr>';
+      }
+      html += '</tbody></table>';
+      els.table.innerHTML = html;
+    }
+
+    function esc(s) {
+      const d = document.createElement('div');
+      d.textContent = s || '';
+      return d.innerHTML;
+    }
+  </script>
+</body>
+</html>
