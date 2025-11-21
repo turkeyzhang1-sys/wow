@@ -230,11 +230,34 @@
 
     els.exportBtn.addEventListener('click', function() {
       if (!results.length) return;
-      const hdrs = ['vin17', 'sdc', 'local_cmpg_no', 'subject_en'];
-      const rows = [hdrs.join(',')];
+      
+      // Group by VIN
+      const grouped = new Map();
       for (const r of results) {
-        rows.push(hdrs.map(h => '"' + (r[h] || '').replace(/"/g, '""') + '"').join(','));
+        if (!grouped.has(r.vin17)) grouped.set(r.vin17, []);
+        const details = [r.sdc, r.local_cmpg_no, r.subject_en].filter(x => x).join(' -- ');
+        grouped.get(r.vin17).push(details);
       }
+
+      // Find max defects
+      let maxDefects = 0;
+      for (const defects of grouped.values()) {
+        if (defects.length > maxDefects) maxDefects = defects.length;
+      }
+
+      // Build CSV
+      const hdrs = ['VIN'];
+      for (let i = 1; i <= maxDefects; i++) hdrs.push('Defect ' + i);
+      const rows = [hdrs.join(',')];
+
+      for (const [vin, defects] of grouped) {
+        const row = ['"' + vin + '"'];
+        for (let i = 0; i < maxDefects; i++) {
+          row.push('"' + (defects[i] || '').replace(/"/g, '""') + '"');
+        }
+        rows.push(row.join(','));
+      }
+
       const b = new Blob([rows.join('\n')], { type: 'text/csv' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(b);
@@ -249,12 +272,36 @@
         els.exportBtn.disabled = true;
         return;
       }
-      els.resultsCount.textContent = data.length.toLocaleString() + ' defect(s) (' + count.toLocaleString() + ' VINs searched)';
+
+      // Group by VIN
+      const grouped = new Map();
+      for (const r of data) {
+        if (!grouped.has(r.vin17)) grouped.set(r.vin17, []);
+        const details = [r.sdc, r.local_cmpg_no, r.subject_en].filter(x => x).join(' -- ');
+        grouped.get(r.vin17).push(details);
+      }
+
+      // Find max defects for column headers
+      let maxDefects = 0;
+      for (const defects of grouped.values()) {
+        if (defects.length > maxDefects) maxDefects = defects.length;
+      }
+
+      els.resultsCount.textContent = data.length.toLocaleString() + ' defect(s) across ' + grouped.size.toLocaleString() + ' VIN(s)';
       els.exportBtn.disabled = false;
 
-      let html = '<table><thead><tr><th>VIN</th><th>SDC</th><th>Campaign No</th><th>Subject</th></tr></thead><tbody>';
-      for (const r of data) {
-        html += '<tr><td class="vin-cell">' + esc(r.vin17) + '</td><td>' + esc(r.sdc) + '</td><td>' + esc(r.local_cmpg_no) + '</td><td>' + esc(r.subject_en) + '</td></tr>';
+      let html = '<table><thead><tr><th>VIN</th>';
+      for (let i = 1; i <= maxDefects; i++) {
+        html += '<th>Defect ' + i + '</th>';
+      }
+      html += '</tr></thead><tbody>';
+
+      for (const [vin, defects] of grouped) {
+        html += '<tr><td class="vin-cell">' + esc(vin) + '</td>';
+        for (let i = 0; i < maxDefects; i++) {
+          html += '<td>' + (defects[i] ? esc(defects[i]) : '') + '</td>';
+        }
+        html += '</tr>';
       }
       html += '</tbody></table>';
       els.table.innerHTML = html;
