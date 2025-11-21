@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>VIN Defect Code Search</title>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f0f2f5; min-height: 100vh; padding: 20px; }
@@ -98,82 +98,7 @@
   </div>
 
   <script>
-    const DATABASE_URL = 'database.csv';
-
-    const workerCode = `
-      importScripts('https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js');
-      let vinIndex = new Map();
-
-      self.onmessage = function(e) {
-        const { type, payload } = e.data;
-        if (type === 'load') {
-          loadDatabase(payload.url);
-        } else if (type === 'search') {
-          searchVins(payload.vins);
-        }
-      };
-
-      function loadDatabase(url) {
-        self.postMessage({ type: 'status', msg: 'Fetching database...' });
-        fetch(url)
-          .then(res => {
-            if (!res.ok) throw new Error('Failed to load database.csv (HTTP ' + res.status + ')');
-            return res.text();
-          })
-          .then(text => {
-            self.postMessage({ type: 'status', msg: 'Parsing ' + (text.length / 1024 / 1024).toFixed(1) + ' MB...' });
-            Papa.parse(text, {
-              header: true,
-              skipEmptyLines: true,
-              complete: function(results) {
-                self.postMessage({ type: 'status', msg: 'Building search index...' });
-                const data = results.data;
-                const total = data.length;
-                vinIndex.clear();
-
-                for (let i = 0; i < total; i++) {
-                  const row = data[i];
-                  const vin = (row.vin17 || '').trim().toUpperCase();
-                  if (!vin) continue;
-                  if (!vinIndex.has(vin)) vinIndex.set(vin, []);
-                  vinIndex.get(vin).push({
-                    vin17: vin,
-                    sdc: (row.sdc || '').trim(),
-                    local_cmpg_no: (row.local_cmpg_no || '').trim(),
-                    subject_en: (row.subject_en || '').trim()
-                  });
-                  if (i % 50000 === 0) {
-                    self.postMessage({ type: 'progress', pct: Math.round((i / total) * 100) });
-                  }
-                }
-                self.postMessage({ type: 'ready', total: total, unique: vinIndex.size });
-              },
-              error: function(err) {
-                self.postMessage({ type: 'error', msg: 'CSV parse error: ' + err.message });
-              }
-            });
-          })
-          .catch(err => {
-            self.postMessage({ type: 'error', msg: err.message });
-          });
-      }
-
-      function searchVins(vins) {
-        const results = [];
-        const searched = new Set();
-        for (const vin of vins) {
-          const v = vin.trim().toUpperCase();
-          if (!v || searched.has(v)) continue;
-          searched.add(v);
-          const records = vinIndex.get(v);
-          if (records) results.push(...records);
-        }
-        self.postMessage({ type: 'results', data: results, count: searched.size });
-      }
-    `;
-
-    const blob = new Blob([workerCode], { type: 'application/javascript' });
-    const worker = new Worker(URL.createObjectURL(blob));
+    const DATABASE_URL = 'database.xlsx';
 
     const els = {
       status: document.getElementById('statusIndicator'),
@@ -190,35 +115,89 @@
       statInput: document.getElementById('statInput')
     };
 
+    let vinIndex = new Map();
     let results = [];
 
-    worker.onmessage = function(e) {
-      const d = e.data;
-      if (d.type === 'status') {
-        els.statusText.textContent = d.msg;
-      } else if (d.type === 'progress') {
-        els.progress.style.width = d.pct + '%';
-      } else if (d.type === 'ready') {
-        els.status.className = 'status-indicator ready';
-        els.statusText.textContent = 'Ready — ' + d.total.toLocaleString() + ' records indexed';
-        els.progress.style.width = '100%';
+    function setStatus(type, msg) {
+      els.status.className = 'status-indicator ' + type;
+      els.statusText.textContent = msg;
+    }
+
+    function setProgress(pct) {
+      els.progress.style.width = pct + '%';
+    }
+
+    async function loadDatabase() {
+      try {
+        setStatus('loading', 'Fetching database...');
+        setProgress(10);
+
+        const response = await fetch(DATABASE_URL);
+        if (!response.ok) throw new Error('Failed to load database.xlsx (HTTP ' + response.status + ')');
+
+        setStatus('loading', 'Reading Excel file...');
+        setProgress(30);
+
+        const arrayBuffer = await response.arrayBuffer();
+        
+        setStatus('loading', 'Parsing Excel (' + (arrayBuffer.byteLength / 1024 / 1024).toFixed(1) + ' MB)...');
+        setProgress(50);
+
+        const workbook = XLSX.read(arrayBuffer, { type: 'array' });
+        const sheetName = workbook.SheetNames[0];
+        const sheet = workbook.Sheets[sheetName];
+
+        setStatus('loading', 'Converting to JSON...');
+        setProgress(70);
+
+        const data = XLSX.utils.sheet_to_json(sheet, { defval: '' });
+
+        setStatus('loading', 'Building search index...');
+        setProgress(85);
+
+        vinIndex.clear();
+        const total = data.length;
+
+        for (let i = 0; i < total; i++) {
+          const row = data[i];
+          const vin = String(row.vin17 || '').trim().toUpperCase();
+          if (!vin) continue;
+          if (!vinIndex.has(vin)) vinIndex.set(vin, []);
+          vinIndex.get(vin).push({
+            vin17: vin,
+            sdc: String(row.sdc || '').trim(),
+            local_cmpg_no: String(row.local_cmpg_no || '').trim(),
+            subject_en: String(row.subject_en || '').trim()
+          });
+        }
+
+        setProgress(100);
+        setStatus('ready', 'Ready — ' + total.toLocaleString() + ' records indexed');
+        els.statTotal.textContent = total.toLocaleString();
+        els.statVins.textContent = vinIndex.size.toLocaleString();
         els.input.disabled = false;
         els.searchBtn.disabled = false;
-        els.statTotal.textContent = d.total.toLocaleString();
-        els.statVins.textContent = d.unique.toLocaleString();
-      } else if (d.type === 'error') {
-        els.status.className = 'status-indicator error';
-        els.statusText.textContent = 'Error: ' + d.msg;
-      } else if (d.type === 'results') {
-        results = d.data;
-        renderResults(d.data, d.count);
-        els.searchBtn.disabled = false;
-        els.searchBtn.textContent = 'Search Defects';
-      }
-    };
 
-    // Auto-load database on page load
-    worker.postMessage({ type: 'load', payload: { url: DATABASE_URL } });
+      } catch (err) {
+        setStatus('error', 'Error: ' + err.message);
+      }
+    }
+
+    function searchVins(vins) {
+      const res = [];
+      const searched = new Set();
+      for (const vin of vins) {
+        const v = vin.trim().toUpperCase();
+        if (!v || searched.has(v)) continue;
+        searched.add(v);
+        const records = vinIndex.get(v);
+        if (records) res.push(...records);
+      }
+      return { data: res, count: searched.size };
+    }
+
+    // Load database on page load
+    loadDatabase();
 
     els.input.addEventListener('input', function() {
       const lines = this.value.split('\n').filter(l => l.trim()).slice(0, 10000);
@@ -230,7 +209,14 @@
       if (!vins.length) return;
       els.searchBtn.disabled = true;
       els.searchBtn.textContent = 'Searching...';
-      worker.postMessage({ type: 'search', payload: { vins } });
+      
+      setTimeout(() => {
+        const res = searchVins(vins);
+        results = res.data;
+        renderResults(res.data, res.count);
+        els.searchBtn.disabled = false;
+        els.searchBtn.textContent = 'Search Defects';
+      }, 10);
     });
 
     els.clearBtn.addEventListener('click', function() {
